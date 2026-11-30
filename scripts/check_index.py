@@ -6,9 +6,9 @@ Usage: python3 scripts/check_index.py <index.sqlite> <version> <repository> <pre
 
 Exits non-zero, writing nothing, when the index is missing, empty, of another schema, below the floors, or much smaller
 than the release before it, or when the version is not today's UTC date or not after the previous one. The workflow
-publishes nothing after a non-zero exit. (v2) The previous record is required: it is latest/build-info.json in the
-repository, seeded with the 13 Sept 2026 index before the first run, so no network answer decides whether the
-relative checks run. A recovery (republish) passes the source release's own build-info.json as the rows baseline, so
+publishes nothing after a non-zero exit. The previous record is required: the workflow reads it from the latest
+published release (#1829) and stops before this script if it can't, so a missing record never skips the relative
+checks. A recovery (republish) passes the source release's own build-info.json as the rows baseline, so
 the bad release it replaces can't refuse it; the version must still be after the previous record.
 
 manifest.json carries exactly the four fields the app's parser reads (DPDUpdater.Manifest in AlwaysMyCare:
