@@ -54,12 +54,9 @@ has more than a tenth fewer rows than the last published build, or when its vers
 release is created as a draft, its files are downloaded back and compared with the manifest, and only then is it
 published; then it is read back anonymously the way the app reads it. Published releases are not changed.
 
-The repository keeps three records in `latest/`, committed by the workflow:
-
-- `build-info.json`: the last published build's figures, which the next run's check compares against. Before the
-  first run it holds the index AlwaysMyCare bundles (built 2026-08-12; 13,538 rows, 9,687,040 bytes).
-- `manifest.json`: the last published manifest (a record; the app reads the release's copy, never this one).
-- `last-run.json`: the date and outcome of the last run, committed every run, passed or failed.
+Each run compares with the latest published release's own `build-info.json`. If that file can't be read, or its
+version is not that release's tag, the run stops and publishes nothing (the Owner, 2026-11-30, #1829). The workflow
+commits nothing to the repository: `main` is protected, so a run can't push to it.
 
 ## If a published index is wrong
 
@@ -84,7 +81,9 @@ phones take it, unchecked by this workflow.
 ## Who watches this
 
 GitHub: "In a public repository, scheduled workflows are automatically disabled when no repository activity has
-occurred in 60 days." It does not say whether a commit pushed by a workflow counts. And: "Notifications for scheduled
+occurred in 60 days." So every run, passed or failed, ends by asking GitHub to enable the workflow
+(`PUT repos/<repo>/actions/workflows/weekly.yml/enable`), and the run fails if that call fails. GitHub does not say
+whether this call counts as activity, so the check below stays. And: "Notifications for scheduled
 workflows are sent to the user who initially created the workflow. If a different user updates the cron syntax in
 the workflow file, subsequent notifications will be sent to that user instead." The schedule is
 pushed by the Got2 GitHub App, so no person is emailed when a run fails.
@@ -104,7 +103,8 @@ repository replaces the app's bundled index with this repository's newest releas
 
 ```sh
 python3 scripts/build_dpd_index.py          # writes dist/drugindex.sqlite
-python3 scripts/check_index.py dist/drugindex.sqlite "$(date -u +%Y-%m-%d)" Got2-Be-Software/alwaysmycare-drug-index latest/build-info.json
+gh release download -R Got2-Be-Software/alwaysmycare-drug-index --pattern build-info.json --dir last   # the latest release's record
+python3 scripts/check_index.py dist/drugindex.sqlite "$(date -u +%Y-%m-%d)" Got2-Be-Software/alwaysmycare-drug-index last/build-info.json
 ```
 
 Needs Python 3.12 and `curl`. The scripts are under the MIT licence (`LICENSE`); the data is under the Open

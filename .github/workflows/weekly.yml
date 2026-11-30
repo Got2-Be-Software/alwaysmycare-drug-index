@@ -3,11 +3,12 @@ name: Weekly index
 # Builds Health Canada's Drug Product Database index and publishes it, with the manifest.json AlwaysMyCare reads, as a
 # GitHub release tagged with the build date. Only GitHub's built-in token is used: no secrets.
 # Nothing is published unless every step before the publish passes; a published release is never changed.
-# Every run, passed or failed, commits latest/last-run.json; the previous build record is read from the checkout,
-# never from a network answer. Where the token goes: actions/checkout takes it through its `token` input (default
+# The previous build record is the latest published release's build-info.json; if it can't be read, the run stops
+# (the Owner, 2026-11-30, #1829 "a"). Every run, passed or failed, asks GitHub to keep this workflow enabled; nothing is
+# committed, since main is protected (#1829). Where the token goes: actions/checkout takes it through its `token` input (default
 # github.token) to fetch this repository, and with persist-credentials: false does not leave it in .git/config;
 # actions/setup-python takes it through its `token` input (default github.token on github.com), which its action.yml
-# says "is only sent to GitHub-owned hosts"; the gh steps and the final push take it from `env`. The steps that build
+# says "is only sent to GitHub-owned hosts"; the gh steps take it from `env`. The steps that build
 # and check the downloaded data never see it.
 
 on:
@@ -21,7 +22,8 @@ on:
         default: ''
 
 permissions:
-  contents: write         # push latest/ and create the release; nothing else
+  contents: write         # create the release
+  actions: write          # enable this workflow on each run (#1829); nothing else
 
 concurrency:
   group: weekly-index
@@ -29,7 +31,7 @@ concurrency:
 
 jobs:
   publish:
-    # A manual run from any branch but the default would publish that branch's code and push its record there. A scheduled
+    # A manual run from any branch but the default would publish that branch's code. A scheduled
     # run has no event payload ("Webhook event payload: Not applicable"; GITHUB_REF "Default branch" — GitHub, Events that
     # trigger workflows), so it is let through on its event name, never on github.event.repository.
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
@@ -71,6 +73,21 @@ jobs:
           [ "$DRAFTS" = 0 ] || { echo "::error::$DRAFTS draft(s) already carry tag $TAG; delete them by hand first"; exit 1; }
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      - name: Read the last published build's record
+        # The Owner, 2026-11-30 (#1829, "a"): the check compares with the latest published release's own build-info.json.
+        # If it can't be read, or its version is not that release's tag, the run stops and nothing is published.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LAST=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
+          [ -n "$LAST" ] || { echo "::error::no published release to compare with"; exit 1; }
+          rm -rf last && mkdir last
+          gh release download "$LAST" --repo "$REPO" --pattern build-info.json --dir last
+          GOT=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' last/build-info.json)
+          [ "$GOT" = "$LAST" ] || { echo "::error::release $LAST's build-info.json says version '$GOT'"; exit 1; }
+          echo "Comparing with release $LAST."
+
       - name: Build the index
         if: env.FROM == ''
         run: python3 scripts/build_dpd_index.py
@@ -89,14 +106,14 @@ jobs:
           cp from/drugindex.sqlite "$INDEX"
 
       - name: Check the index and write the manifest
-        # The previous record is the committed latest/build-info.json (seeded with the index AlwaysMyCare bundles). A recovery
-        # compares rows with the source release's own record, so the bad release it replaces can't refuse it.
+        # The previous record is the latest published release's build-info.json, read above. A recovery compares rows with
+        # the source release's own record, so the bad release it replaces can't refuse it.
         run: |
           set -euo pipefail
           if [ -n "$FROM" ]; then
-            python3 scripts/check_index.py "$INDEX" "${{ steps.tag.outputs.tag }}" "$REPO" latest/build-info.json from/build-info.json
+            python3 scripts/check_index.py "$INDEX" "${{ steps.tag.outputs.tag }}" "$REPO" last/build-info.json from/build-info.json
           else
-            python3 scripts/check_index.py "$INDEX" "${{ steps.tag.outputs.tag }}" "$REPO" latest/build-info.json
+            python3 scripts/check_index.py "$INDEX" "${{ steps.tag.outputs.tag }}" "$REPO" last/build-info.json
           fi
 
       - name: Create the release as a draft
@@ -136,26 +153,14 @@ jobs:
         # (v2) Anonymous; every redirect hop must pass the app's host rule; a stale "latest" is retried for ~2 minutes.
         run: python3 -I scripts/read_back.py "$REPO" dist/manifest.json "$INDEX"
 
-      - name: Record this run in the repository
-        # (v2) Runs whatever happened above, so the repository has activity every week the schedule runs (GitHub disables
-        # a public repository's scheduled workflows after 60 days without activity; it does not say a commit pushed with
-        # this token counts — see README, "Who watches this"). The build record moves only when a release was published.
+      - name: Keep the schedule on
+        # (#1829) Replaces the committed record: main is protected, so a run can't push to it. Runs whatever happened above.
+        # GitHub disables a public repository's scheduled workflows after 60 days without activity; it does not say whether
+        # this call counts as activity (README, "Who watches this"). The run fails if the call fails.
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-          OUTCOME: ${{ job.status }}
-          PUBLISHED: ${{ steps.publish.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          mkdir -p latest
-          if [ "$PUBLISHED" = true ]; then cp dist/manifest.json latest/manifest.json; cp dist/build-info.json latest/build-info.json; fi
-          D="$(date -u +%Y-%m-%dT%H:%MZ)" T="${{ steps.tag.outputs.tag }}" python3 -I -c 'import json,os; json.dump({"date": os.environ["D"], "run": os.environ["GITHUB_RUN_ID"], "outcome": os.environ["OUTCOME"], "published": os.environ["PUBLISHED"] == "true", "tag": os.environ["T"]}, open("latest/last-run.json", "w"), indent=2); open("latest/last-run.json", "a").write("\n")'
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add latest/
-          git commit -m "Run ${GITHUB_RUN_ID}: ${OUTCOME}${{ steps.publish.outcome == 'success' && format(', published {0}', steps.tag.outputs.tag) || '' }}"
-          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" push origin "HEAD:${GITHUB_REF_NAME}"
+        run: gh api -X PUT "repos/$REPO/actions/workflows/weekly.yml/enable"
 
       - name: Summary
         if: always()
